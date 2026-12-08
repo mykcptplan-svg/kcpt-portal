@@ -1,12 +1,18 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { ClipboardCheckIcon } from "@/components/icons";
 import { getMyCoachingNotes, isNoteEdited } from "@/lib/api/coachingNotes";
 import { createClient } from "@/lib/supabase/client";
 import type { MemberCoachingNote } from "@/types";
 
-const INITIAL_COUNT = 5;
+const INITIAL_COUNT = 1;
 
 /** "27 Oct 2026" in Europe/London. */
 function formatDate(iso: string): string {
@@ -18,6 +24,74 @@ function formatDate(iso: string): string {
     month: "short",
     year: "numeric",
   });
+}
+
+/**
+ * Note text collapsed to 4 lines, with a "Read more" toggle only when the text
+ * really overflows (measured, not guessed from its length).
+ */
+function NoteBody({
+  id,
+  text,
+  expanded,
+  onToggle,
+}: {
+  id: string;
+  text: string;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  const [overflows, setOverflows] = useState(false);
+  const bodyId = `coaching-note-${id}`;
+
+  useLayoutEffect(() => {
+    // An expanded note cannot overflow, so keep the last collapsed result.
+    if (expanded) return;
+    let cancelled = false;
+
+    function measure() {
+      const el = ref.current;
+      if (cancelled || !el) return;
+      // 1px allowance for fractional line heights.
+      setOverflows(el.scrollHeight > el.clientHeight + 1);
+    }
+
+    measure();
+    // A late web font can change where lines wrap.
+    void document.fonts?.ready.then(measure);
+    window.addEventListener("resize", measure);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("resize", measure);
+    };
+  }, [expanded, text]);
+
+  return (
+    <>
+      {/* Plain text node: line breaks kept, never rendered as HTML. */}
+      <p
+        id={bodyId}
+        ref={ref}
+        className={`mt-1.5 whitespace-pre-wrap text-[13.5px] leading-[1.6] text-foreground [overflow-wrap:anywhere] ${
+          expanded ? "" : "line-clamp-4"
+        }`}
+      >
+        {text}
+      </p>
+      {overflows && (
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          aria-controls={bodyId}
+          className="mt-1.5 cursor-pointer text-xs font-bold text-brand-orange-dark"
+        >
+          {expanded ? "Show less" : "Read more"}
+        </button>
+      )}
+    </>
+  );
 }
 
 /**
@@ -33,6 +107,7 @@ export default function CoachingNotesCard() {
   const supabase = useMemo(() => createClient(), []);
   const [notes, setNotes] = useState<MemberCoachingNote[]>([]);
   const [showAll, setShowAll] = useState(false);
+  const [expandedIds, setExpandedIds] = useState<string[]>([]);
 
   useEffect(() => {
     // Fetched once on mount (no polling); guards against a late response.
@@ -89,10 +164,18 @@ export default function CoachingNotesCard() {
                 </p>
               )}
             </div>
-            {/* Plain text node: line breaks kept, never rendered as HTML. */}
-            <p className="mt-1.5 whitespace-pre-wrap text-[13.5px] leading-[1.6] text-foreground [overflow-wrap:anywhere]">
-              {note.note}
-            </p>
+            <NoteBody
+              id={note.id}
+              text={note.note}
+              expanded={expandedIds.includes(note.id)}
+              onToggle={() =>
+                setExpandedIds((prev) =>
+                  prev.includes(note.id)
+                    ? prev.filter((x) => x !== note.id)
+                    : [...prev, note.id],
+                )
+              }
+            />
           </li>
         ))}
       </ul>
